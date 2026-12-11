@@ -6,12 +6,80 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Placeholder check
-        run: echo "CI placeholder passed"
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify DCO sign-offs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          def git(*args, input=None):
+              return subprocess.check_output(['git', *args], input=input, text=True)
+
+          commits = git('rev-list', f"{os.environ['BASE_SHA']}..{os.environ['HEAD_SHA']}").splitlines()
+          missing = []
+          for commit in commits:
+              author, message = git('show', '-s', '--format=%an <%ae>%x00%B', commit).split('\0', 1)
+              trailers = git('interpret-trailers', '--parse', input=message)
+              signed_off = any(
+                  key.strip().casefold() == 'signed-off-by' and value.strip().casefold() == author.casefold()
+                  for line in trailers.splitlines()
+                  for key, _, value in [line.partition(':')]
+              )
+              if not signed_off:
+                  missing.append(commit)
+          if missing:
+              sys.exit('Missing author sign-off in commits: ' + ', '.join(missing))
+          print(f'Verified author sign-offs for {len(commits)} commits')
+          PY
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Verify Go dependencies
+        run: go mod verify
+
+      - name: Run Go checks and tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Lint Markdown
+        run: npx --yes markdownlint-cli@0.45.0 '**/*.md' '.github/**/*.md' --ignore node_modules
+
+      - name: Scan changes for secrets
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" git --redact --no-banner .
+
+      - name: Validate deployment script and build example
+        run: |
+          bash -n deploy/build.sh
+          ./deploy/build.sh
+          test -x bin/gaussdb-xorm-check
