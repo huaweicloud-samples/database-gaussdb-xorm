@@ -3,6 +3,8 @@ package gaussdbxorm
 import (
 	"context"
 	"crypto/tls"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"github.com/HuaweiCloudDeveloper/gaussdb-go/stdlib"
 	"os"
@@ -82,30 +84,45 @@ func TestAdvanced(t *testing.T) {
 				}
 			})
 			t.Run("StaleConnectionRecovery", func(t *testing.T) {
-				victim, err := e.DB().Conn(context.Background())
+				// Inject a transport failure on our own checked-out connection.
+				// Server-side termination can target a different CN or an idle
+				// session without an assigned backend thread.
+				one := c
+				one.MaxOpenConns = 1
+				ee := openLab(t, one)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				victim, err := ee.DB().Conn(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer victim.Close()
-				var pid int
-				if err := victim.QueryRowContext(context.Background(), "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-					t.Fatal(err)
+				if err := victim.PingContext(ctx); err != nil {
+					t.Fatal("connection unhealthy before fault", err)
 				}
-				var killed bool
-				if err := e.DB().QueryRow("SELECT pg_terminate_backend($1)", pid).Scan(&killed); err != nil || !killed {
-					t.Fatalf("termination %v %v", killed, err)
+				if err := victim.Raw(func(raw any) error {
+					native, ok := NativeConnection(raw)
+					if !ok {
+						return fmt.Errorf("unexpected driver connection %T", raw)
+					}
+					return native.Conn().GaussdbConn().Conn().Close()
+				}); err != nil {
+					t.Fatal("inject transport failure", err)
 				}
-				if err := victim.PingContext(context.Background()); err == nil {
-					t.Fatal("terminated connection still usable")
+				if err := victim.PingContext(ctx); !errors.Is(err, driver.ErrBadConn) || ctx.Err() != nil {
+					t.Fatalf("want driver.ErrBadConn from broken transport, got %v (context: %v)", err, ctx.Err())
 				}
-				victim.Close()
-				if err := e.Ping(); err != nil {
-					t.Fatal("pool replacement", err)
+				var value int
+				if err := ee.DB().QueryRowContext(ctx, "SELECT 1").Scan(&value); err != nil || value != 1 {
+					t.Fatalf("replacement connection: value=%d, err=%v", value, err)
+				}
+				if stats := ee.DB().Stats(); stats.InUse != 0 || stats.OpenConnections != 1 {
+					t.Fatalf("unexpected pool state after recovery: %+v", stats)
 				}
 			})
 			t.Run("TLSRequiredRejectsPlaintext", func(t *testing.T) {
-				if os.Getenv("XORM_TLS_STAGE") == "on" {
-					t.Skip("TLS-on batch is tested separately")
+				if os.Getenv("XORM_TLS_PROFILE") != "plaintext" {
+					t.Skip("requires XORM_TLS_PROFILE=plaintext and an SSL-disabled endpoint")
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -114,7 +131,7 @@ func TestAdvanced(t *testing.T) {
 					ee.Close()
 					t.Fatal("SSL required accepted plaintext server")
 				}
-				if !strings.Contains(strings.ToLower(err.Error()), "ssl") && !strings.Contains(strings.ToLower(err.Error()), "tls") {
+				if !strings.Contains(err.Error(), "server refused TLS connection") {
 					t.Fatal(err)
 				}
 			})

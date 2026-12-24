@@ -51,8 +51,13 @@ func (d OracleDate) Parameter() driver.Value {
 	return d.Time.Format("2006-01-02 15:04:05")
 }
 
-// FromDB implements XORM's custom field conversion contract.
-func (d *OracleDate) FromDB(raw []byte) error { return d.Scan(raw) }
+// Value keeps writes on the explicit TO_DATE path. For reads XORM must use
+// Scan directly because a DATE mapped to TIMESTAMP can arrive as time.Time.
+// Implementing XORM's byte-only Conversion interface would take precedence.
+func (d OracleDate) Value() (driver.Value, error) {
+	_, err := d.ToDB()
+	return nil, err
+}
 
 // ToDB prevents DATE writes from silently depending on session NLS settings.
 // Omit this column from Insert and write it with a bound TO_DATE expression.
