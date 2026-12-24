@@ -73,7 +73,7 @@ CI 在无数据库凭证的环境运行本地检查。实库验证方式、权�
 
 - **分布式表**：主键和唯一索引必须包含分布键。更新语句的 `SET` 列需排除分布键。外键支持和行锁语句需结合目标部署验证。
 - **ID 回填**：原生批量 `Insert` 不保证逐行回填。`InsertWithIDs` 在一个事务内逐行读取 `RETURNING`，失败时恢复模型原有 ID。
-- **日期和时间**：使用 `InsertWithDates`、`GetWithDates` 和 `UpdateWithDates` 处理 DATE。可选 `NativeDateReads` 支持原生 XORM 查询中的 DATE 读取。需要微秒精度时使用 `timestamp(6)` 或 `timestampz`。
+- **日期和时间**：使用 `InsertWithDates`、`GetWithDates` 和 `UpdateWithDates` 处理 DATE。模型用 `OracleDate` 可直接读回 `DATEA` 或映射成 `TIMESTAMP` 的 DATE，无需调整 `mapping_date_to_datea`。模型用 `time.Time` 时，`NativeDateReads` 可选开启以解码 `DATEA`，映射成 `TIMESTAMP` 时由驱动直接解码。需要微秒精度时使用 `timestamp(6)` 或 `timestampz`。
 - **迁移和元数据**：`Sync2` 已覆盖建表、新增列和索引、VARCHAR 扩宽。收窄和删列请使用显式迁移。元数据支持指定 schema 查询。
 - **运维**：实验验证包含 TLS、端点重启及集中式主备切换。分布式死锁验证覆盖超时退出和恢复。多 CN 切换、分布式主动死锁检测和完整扩展协议仍待验收。
 

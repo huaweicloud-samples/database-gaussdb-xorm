@@ -233,6 +233,10 @@ func TestLive(t *testing.T) {
 					if !found {
 						t.Fatalf("cross-DN plan missing %+v", rows)
 					}
+					before, err := e.Table(table).Count()
+					if err != nil {
+						t.Fatal(err)
+					}
 					batch := make([]Item, 40)
 					for i := range batch {
 						batch[i] = Item{Name: fmt.Sprintf("shard_%d", i), Value: int64(i)}
@@ -240,38 +244,47 @@ func TestLive(t *testing.T) {
 					if _, err := e.Table(table).Insert(&batch); err != nil {
 						t.Fatal(err)
 					}
-					// EXECUTE DIRECT collects actual per-DN counts through the CN.
-					nodes, err := e.QueryString("SELECT node_name FROM pgxc_node WHERE node_type='D'")
-					if err != nil {
-						t.Fatal(err)
+					if n, err := e.Table(table).Count(); err != nil || n != before+int64(len(batch)) {
+						t.Fatalf("coordinator row count %d, err=%v", n, err)
 					}
-					total := 0
-					for _, node := range nodes {
-						nn := node["node_name"]
-						if !identifier.MatchString(nn) {
-							t.Fatal("invalid node name")
+					t.Run("PerDNRows", func(t *testing.T) {
+						if os.Getenv("XORM_VERIFY_DN_ROWS") != "1" {
+							t.Skip("set XORM_VERIFY_DN_ROWS=1 with EXECUTE DIRECT permission")
 						}
-						query := "EXECUTE DIRECT ON (" + nn + ") 'SELECT count(*) AS n FROM " + e.Quote(table) + "'"
-						counts, err := e.QueryString(query)
+						// EXECUTE DIRECT collects actual per-DN counts through the CN.
+						nodes, err := e.QueryString("SELECT node_name FROM pgxc_node WHERE node_type='D'")
 						if err != nil {
 							t.Fatal(err)
 						}
-						if len(counts) != 1 {
-							t.Fatal(counts)
+						total := 0
+						for _, node := range nodes {
+							nn := node["node_name"]
+							if !identifier.MatchString(nn) {
+								t.Fatal("invalid node name")
+							}
+							query := "EXECUTE DIRECT ON (" + nn + ") 'SELECT count(*) AS n FROM " + e.Quote(table) + "'"
+							counts, err := e.QueryString(query)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if len(counts) != 1 {
+								t.Fatal(counts)
+							}
+							var n int
+							if _, err := fmt.Sscanf(counts[0]["n"], "%d", &n); err != nil {
+								t.Fatal(err)
+							}
+							if n == 0 {
+								t.Fatal("DN has no data")
+							}
+							total += n
+							t.Logf("DN %s rows=%d", nn, n)
 						}
-						var n int
-						if _, err := fmt.Sscanf(counts[0]["n"], "%d", &n); err != nil {
-							t.Fatal(err)
+						if int64(total) != before+int64(len(batch)) {
+							t.Fatalf("DN total=%d", total)
 						}
-						if n == 0 {
-							t.Fatal("DN has no data")
-						}
-						total += n
-						t.Logf("DN %s rows=%d", nn, n)
-					}
-					if total != 42 {
-						t.Fatalf("DN total=%d", total)
-					}
+					})
+
 					sess := e.NewSession()
 					defer sess.Close()
 					if err := sess.Begin(); err != nil {

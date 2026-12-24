@@ -22,6 +22,12 @@ func TestNativeDateReader(t *testing.T) {
 			if ok, err := e.Table(table).ID(row.ID).Get(&got); err != nil || !ok || !got.At.Equal(when) {
 				t.Fatalf("native Get=%+v %v", got, err)
 			}
+			var custom struct {
+				At OracleDate `xorm:"date"`
+			}
+			if ok, err := e.Table(table).Where("id=?", row.ID).Get(&custom); err != nil || !ok || !custom.At.Valid || !custom.At.Time.Equal(when) {
+				t.Fatalf("native reader with OracleDate: %+v, %v", custom, err)
+			}
 			var found []ExpandedTimeDate
 			if err := e.Table(table).Find(&found); err != nil || len(found) != 1 || !found[0].At.Equal(when) {
 				t.Fatalf("native Find=%+v %v", found, err)

@@ -84,6 +84,9 @@ func TestExpansion(t *testing.T) {
 				instant := time.Date(2024, 2, 29, 12, 34, 56, 0, time.FixedZone("UTC+8", 8*3600))
 				optional := OracleDate{Time: instant.Add(time.Second), Valid: true}
 				row := ExpandedDate{Name: "valid", At: OracleDate{Time: instant, Valid: true}, Optional: &optional}
+				if _, err := e.Table(table).Insert(&row); err == nil || !strings.Contains(err.Error(), "using TO_DATE") {
+					t.Fatalf("native insert must require explicit DATE conversion: %v", err)
+				}
 				if n, err := InsertWithDates(ctx, e, table, &row); err != nil || n != 1 || row.ID == 0 {
 					t.Fatalf("DATE insert %d %v", n, err)
 				}
